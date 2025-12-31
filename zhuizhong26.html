@@ -1,0 +1,444 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>情感计算流体控制台 - 蓝牙传感器融合版</title>
+  
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/pose/pose.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js"></script>
+
+  <style>
+    /* ================= 基础布局 ================= */
+    body, html {
+      margin: 0; padding: 0;
+      width: 100%; height: 100%;
+      overflow: hidden;
+      background-color: #00080f;
+      font-family: 'Courier New', Courier, monospace;
+    }
+
+    #fluid-canvas { position: absolute; top: 0; left: 0; width: 100%; height: 100%; z-index: 0; }
+
+    /* 控制面板 - 增加蓝牙按钮样式 */
+    #ui-layer {
+      position: absolute; bottom: 20px; left: 20px; width: 260px;
+      background: rgba(0, 5, 10, 0.75); backdrop-filter: blur(12px);
+      border: 1px solid rgba(255, 255, 255, 0.2); border-radius: 12px;
+      padding: 15px; z-index: 100; color: #fff; transition: opacity 0.3s;
+    }
+    
+    /* 蓝牙按钮 */
+    #btn-ble {
+        width: 100%; padding: 8px; margin-bottom: 10px;
+        background: rgba(0, 255, 255, 0.1); border: 1px solid #00ffff;
+        color: #00ffff; font-family: inherit; font-weight: bold; cursor: pointer;
+        border-radius: 4px; text-transform: uppercase; transition: all 0.3s;
+    }
+    #btn-ble:hover { background: rgba(0, 255, 255, 0.3); box-shadow: 0 0 10px #00ffff; }
+    #btn-ble.connected { background: #00ff00; color: #000; border-color: #00ff00; }
+    #sensor-debug { font-size: 10px; color: #ff00ff; text-align: center; margin-bottom: 10px; height: 12px; }
+
+    .panel-header {
+        font-size: 14px; font-weight: bold; color: #00ffff;
+        margin-bottom: 10px; display: flex; justify-content: space-between; cursor: pointer;
+    }
+    .slider-row { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+    .slider-label { font-size: 10px; color: #aaa; width: 60px; }
+    input[type="range"] { flex: 1; height: 4px; -webkit-appearance: none; background: rgba(255,255,255,0.2); border-radius: 2px; }
+    input[type="range"]::-webkit-slider-thumb { -webkit-appearance: none; width: 10px; height: 10px; border-radius: 50%; background: #00ffff; cursor: pointer; }
+    .color-row { display: flex; gap: 5px; margin-top: 10px; }
+    .color-group { flex: 1; display: flex; flex-direction: column; gap: 2px; }
+    input[type="color"] { -webkit-appearance: none; border: none; width: 100%; height: 20px; background: none; cursor: pointer; }
+
+    #pip-container {
+      position: absolute; top: 20px; right: 20px; width: 240px; height: 135px;
+      border: 1px solid rgba(255,255,255,0.2); background: rgba(0,0,0,0.6);
+      border-radius: 8px; z-index: 50; overflow: hidden;
+    }
+    #skeleton-canvas { width: 100%; height: 100%; object-fit: cover; transform: scaleX(-1); }
+
+    #graph-container {
+      position: absolute; bottom: 20px; right: 20px; width: 320px; height: 320px;
+      background: rgba(0, 0, 0, 0.5); border-radius: 50%;
+      border: 1px solid rgba(255,255,255,0.15); backdrop-filter: blur(8px); z-index: 50;
+    }
+    #graph-canvas { width: 100%; height: 100%; border-radius: 50%; }
+
+    #emotion-title {
+      position: absolute; top: 15%; left: 50%; transform: translateX(-50%);
+      font-family: 'Segoe UI', sans-serif; font-size: 4rem; font-weight: 900;
+      color: rgba(255,255,255, 0.8); z-index: 10; pointer-events: none;
+      text-transform: uppercase; letter-spacing: 10px; text-shadow: 0 0 20px rgba(255,255,255,0.2);
+    }
+    
+    #overlay {
+        position: absolute; top:0; left:0; width:100%; height:100%;
+        background: rgba(0,0,0,0.9); z-index: 200;
+        display: flex; align-items: center; justify-content: center;
+        flex-direction: column; color: white; cursor: pointer;
+    }
+    video { display: none; }
+  </style>
+</head>
+<body>
+
+  <div id="overlay" onclick="startExperience()">
+    <h1 style="letter-spacing: 5px;">SYSTEM START</h1>
+    <p style="color:#0ff; font-size: 12px;">CLICK TO INITIALIZE</p>
+  </div>
+
+  <canvas id="fluid-canvas"></canvas>
+  <div id="emotion-title">WAITING</div>
+
+  <div id="ui-layer">
+    <div class="panel-header">/// SENSOR FUSION</div>
+    <button id="btn-ble" onclick="connectBluetooth()">🔗 LINK SENSOR</button>
+    <div id="sensor-debug">No Sensor Data</div>
+
+    <div class="panel-header" onclick="document.getElementById('ui-content').style.display = document.getElementById('ui-content').style.display=='none'?'block':'none'" style="margin-top:10px; border-top:1px solid #333; padding-top:10px;">
+        <span>FLUID CONTROL</span> <span>▼</span>
+    </div>
+    <div id="ui-content">
+        <div class="slider-row"><span class="slider-label">SPEED</span><input type="range" id="pSpeed" min="0" max="100" value="30"></div>
+        <div class="slider-row"><span class="slider-label">WARP</span><input type="range" id="pWarp" min="0" max="100" value="40"></div>
+        <div class="slider-row"><span class="slider-label">DENSITY</span><input type="range" id="pScale" min="10" max="100" value="50"></div>
+        <div class="slider-row"><span class="slider-label">SHARP</span><input type="range" id="pSharp" min="0" max="100" value="60"></div>
+        <div class="color-row">
+            <div class="color-group"><input type="color" id="colBase" value="#00080f"></div>
+            <div class="color-group"><input type="color" id="colMid" value="#004455"></div>
+            <div class="color-group"><input type="color" id="colHigh" value="#00ffff"></div>
+        </div>
+    </div>
+  </div>
+
+  <div id="pip-container">
+    <video class="input_video"></video>
+    <canvas id="skeleton-canvas" width="640" height="360"></canvas>
+  </div>
+
+  <div id="graph-container">
+    <canvas id="graph-canvas" width="320" height="320"></canvas>
+  </div>
+
+  <audio id="audio-happy" src="joy.mp3" loop></audio>
+  <audio id="audio-angry" src="angry.mp3" loop></audio>
+  <audio id="audio-sad" src="sad.mp3" loop></audio>
+  <audio id="audio-relaxed" src="calm.mp3" loop></audio>
+
+  <script>
+    // ============================================
+    // PART 0: 蓝牙配置区
+    // ============================================
+    // 请确保这里与你的 ESP32/Arduino 代码一致
+    const BLE_SERVICE_UUID = "4fafc201-1fb5-459e-8fcc-c5c9c331914b"; 
+    const BLE_CHAR_UUID    = "beb5483e-36e1-4688-b7f5-ea07361b26a8";
+
+    let sensorValue = 0; // 实时传感器数值 (0.0 ~ 10.0+)
+
+    async function connectBluetooth() {
+        const btn = document.getElementById('btn-ble');
+        const debug = document.getElementById('sensor-debug');
+        try {
+            debug.innerText = "Scanning...";
+            const device = await navigator.bluetooth.requestDevice({
+                acceptAllDevices: true,
+                optionalServices: [BLE_SERVICE_UUID]
+            });
+            debug.innerText = "Connecting...";
+            const server = await device.gatt.connect();
+            const service = await server.getPrimaryService(BLE_SERVICE_UUID);
+            const characteristic = await service.getCharacteristic(BLE_CHAR_UUID);
+            await characteristic.startNotifications();
+            characteristic.addEventListener('characteristicvaluechanged', (e) => {
+                const val = new TextDecoder().decode(e.target.value).trim();
+                let num = parseFloat(val);
+                if(!isNaN(num)) {
+                    sensorValue = sensorValue * 0.7 + num * 0.3; // 平滑处理
+                    debug.innerText = `Val: ${sensorValue.toFixed(2)}`;
+                }
+            });
+            btn.classList.add('connected');
+            btn.innerText = "📡 LINKED";
+        } catch (error) {
+            console.error(error);
+            debug.innerText = "Error: " + error.message;
+        }
+    }
+
+    // ============================================
+    // PART 1: Bio-Turbulence 流体引擎
+    // ============================================
+    const fluidCanvas = document.getElementById('fluid-canvas');
+    const fCtx = fluidCanvas.getContext('2d', { alpha: false });
+    const SIM_W = 200, SIM_H = 150;
+    const offCanvas = document.createElement('canvas');
+    offCanvas.width = SIM_W; offCanvas.height = SIM_H;
+    const offCtx = offCanvas.getContext('2d');
+    const imgData = offCtx.createImageData(SIM_W, SIM_H);
+    const pxData = imgData.data;
+    let disturbMap = new Float32Array(SIM_W * SIM_H);
+    let time = 0;
+
+    const params = { speed: 0.1, warp: 0.2, scale: 0.8, sharpness: 0.4 };
+    const colors = { base: {r:0,g:8,b:15}, mid: {r:0,g:68,b:85}, high: {r:0,g:255,b:255} };
+    const targetParams = { ...params };
+    const targetColors = { base:{...colors.base}, mid:{...colors.mid}, high:{...colors.high} };
+
+    function initFluid() { fluidCanvas.width = window.innerWidth; fluidCanvas.height = window.innerHeight; fCtx.imageSmoothingEnabled = true; fCtx.imageSmoothingQuality = 'high'; }
+    window.onresize = initFluid; initFluid();
+
+    function hexToRgb(hex) { const r = parseInt(hex.slice(1,3),16), g = parseInt(hex.slice(3,5),16), b = parseInt(hex.slice(5,7),16); return {r,g,b}; }
+    function rgbToHex(c) { return "#" + ((1<<24) + (Math.floor(c.r)<<16) + (Math.floor(c.g)<<8) + Math.floor(c.b)).toString(16).slice(1); }
+    function lerp(a, b, t) { return a + (b - a) * t; }
+
+    const ui = {
+        speed: document.getElementById('pSpeed'), warp: document.getElementById('pWarp'), scale: document.getElementById('pScale'),
+        sharp: document.getElementById('pSharp'), cBase: document.getElementById('colBase'), cMid: document.getElementById('colMid'), cHigh: document.getElementById('colHigh')
+    };
+
+    function updateFromUI() {
+        targetParams.speed = parseInt(ui.speed.value) / 100;
+        targetParams.warp = parseInt(ui.warp.value) / 100;
+        targetParams.scale = 0.5 + (parseInt(ui.scale.value)/100)*1.5;
+        targetParams.sharpness = parseInt(ui.sharp.value) / 100;
+        targetColors.base = hexToRgb(ui.cBase.value); targetColors.mid = hexToRgb(ui.cMid.value); targetColors.high = hexToRgb(ui.cHigh.value);
+    }
+    Object.values(ui).forEach(el => el.addEventListener('input', updateFromUI));
+
+    let audioCtx, analyser, dataArray;
+    let audioSources = {};
+    let gainNodes = {};
+
+    function drawFluid() {
+        requestAnimationFrame(drawFluid);
+        for(let k in params) params[k] = lerp(params[k], targetParams[k], 0.05);
+        ['base','mid','high'].forEach(k => {
+            colors[k].r = lerp(colors[k].r, targetColors[k].r, 0.05);
+            colors[k].g = lerp(colors[k].g, targetColors[k].g, 0.05);
+            colors[k].b = lerp(colors[k].b, targetColors[k].b, 0.05);
+        });
+
+        let audioEnergy = 0;
+        if (analyser) {
+            analyser.getByteFrequencyData(dataArray);
+            let sum = 0; for(let i=0; i<20; i++) sum += dataArray[i];
+            audioEnergy = sum / 20 / 255.0; 
+        }
+
+        let boost = audioEnergy * 2.0; 
+        
+        // --- 核心：传感器数据驱动流体 ---
+        // sensorValue 越大，流体越快、越混乱
+        let sensorEffect = sensorValue * 0.08; 
+        time += 0.01 + params.speed * 0.1 + boost * 0.05 + sensorEffect;
+        
+        for(let k=0; k<disturbMap.length; k++) disturbMap[k] *= 0.94;
+
+        let idx = 0;
+        const wSc = 1/SIM_W, hSc = 1/SIM_H;
+        const sc = params.scale, warp = 0.1 + params.warp * 0.4;
+        const sharpExp = 2.0 + params.sharpness * 12.0;
+
+        for(let y=0; y<SIM_H; y++) {
+            let v = y * hSc;
+            for(let x=0; x<SIM_W; x++) {
+                let u = x * wSc;
+                let dist = disturbMap[idx];
+                let tu = u + Math.sin(v*4*sc + time)*warp + dist*0.1;
+                let tv = v + Math.cos(u*4*sc - time)*warp + dist*0.1;
+                let w1 = Math.sin(tu*6*sc + tv*5*sc + time);
+                let w2 = Math.sin(tu*13*sc - time*2 + w1);
+                let w3 = Math.cos(tv*8*sc - tu*8*sc + time*1.5);
+                let h = w1 + w2 + w3;
+                let norm = (h + 3)/6;
+                let highlight = Math.pow(Math.max(0, norm - 0.4), sharpExp);
+                
+                // 传感器影响高光
+                highlight += dist * 1.5 + (boost * highlight * 0.5) + (sensorValue * 0.15); 
+                
+                let mix = (w1 + 1)*0.5;
+                let r = colors.base.r + (colors.mid.r - colors.base.r)*mix;
+                let g = colors.base.g + (colors.mid.g - colors.base.g)*mix;
+                let b = colors.base.b + (colors.mid.b - colors.base.b)*mix;
+                if (highlight > 0.1) {
+                    let hlMix = Math.min(1, highlight*0.8);
+                    r += (colors.high.r - r)*hlMix; g += (colors.high.g - g)*hlMix; b += (colors.high.b - b)*hlMix;
+                }
+                pxData[idx*4] = r; pxData[idx*4+1] = g; pxData[idx*4+2] = b; pxData[idx*4+3] = 255; idx++;
+            }
+        }
+        offCtx.putImageData(imgData, 0, 0); fCtx.drawImage(offCanvas, 0, 0, fluidCanvas.width, fluidCanvas.height);
+    }
+
+    // ================= PART 2: 罗素环 =================
+    const graphC = document.getElementById('graph-canvas');
+    const gCtx = graphC.getContext('2d');
+    const emotionLabels = [
+        { t: "兴奋", a: -80, c: "#FFFF00" }, { t: "快乐", a: -50, c: "#9ecfff" }, { t: "得意", a: -20, c: "#ADFF2F" },
+        { t: "惊恐", a: -110, c: "#ffac38" }, { t: "狂怒", a: -140, c: "#d95e5e" }, { t: "烦躁", a: -170, c: "#FF4500" },
+        { t: "厌恶", a: 160, c: "#9370DB" }, { t: "悲伤", a: 130, c: "#4169E1" }, { t: "绝望", a: 100, c: "#0000FF" },
+        { t: "疲倦", a: 80, c: "#808080" }, { t: "放松", a: 50, c: "#3d858f" }, { t: "平静", a: 20, c: "#a6c4d9" }
+    ];
+    let dotX = 0, dotY = 0; 
+    function drawGraph() {
+        requestAnimationFrame(drawGraph);
+        const w = graphC.width, h = graphC.height;
+        const cx = w/2, cy = h/2, r = w/2 - 25;
+        gCtx.clearRect(0,0,w,h);
+        gCtx.strokeStyle = "rgba(255,255,255,0.2)"; gCtx.lineWidth = 1;
+        gCtx.beginPath(); gCtx.moveTo(cx, 10); gCtx.lineTo(cx, h-10); gCtx.stroke();
+        gCtx.beginPath(); gCtx.moveTo(10, cy); gCtx.lineTo(w-10, cy); gCtx.stroke();
+        gCtx.font = "bold 12px sans-serif"; gCtx.textAlign = "center"; gCtx.textBaseline = "middle";
+        emotionLabels.forEach(lb => {
+            const rad = lb.a * (Math.PI/180);
+            const tx = cx + Math.cos(rad) * (r - 10); const ty = cy + Math.sin(rad) * (r - 10);
+            const dx = cx + Math.cos(rad) * (r - 30); const dy = cy + Math.sin(rad) * (r - 30);
+            gCtx.fillStyle = lb.c; gCtx.beginPath(); gCtx.arc(dx, dy, 3, 0, Math.PI*2); gCtx.fill();
+            gCtx.fillStyle = "rgba(255,255,255,0.7)"; gCtx.fillText(lb.t, tx, ty);
+        });
+        const px = cx + dotX * (r - 40); const py = cy - dotY * (r - 40); 
+        gCtx.strokeStyle = "rgba(255,255,255,0.4)";
+        gCtx.beginPath(); gCtx.moveTo(cx, cy); gCtx.lineTo(px, py); gCtx.stroke();
+        gCtx.shadowBlur = 10; gCtx.shadowColor = "white"; gCtx.fillStyle = "#fff";
+        gCtx.beginPath(); gCtx.arc(px, py, 6, 0, Math.PI*2); gCtx.fill(); gCtx.shadowBlur = 0;
+    }
+
+    // ================= PART 3: 音频 =================
+    function initAudio() {
+        audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        analyser = audioCtx.createAnalyser();
+        analyser.fftSize = 256;
+        dataArray = new Uint8Array(analyser.frequencyBinCount);
+        setupTrack('happy', 'audio-happy');
+        setupTrack('angry', 'audio-angry');
+        setupTrack('sad', 'audio-sad');
+        setupTrack('relaxed', 'audio-relaxed');
+    }
+    function setupTrack(key, elementId) {
+        const audioEl = document.getElementById(elementId);
+        const source = audioCtx.createMediaElementSource(audioEl);
+        const gainNode = audioCtx.createGain();
+        gainNode.gain.value = 0; 
+        source.connect(gainNode); gainNode.connect(analyser); analyser.connect(audioCtx.destination);
+        audioSources[key] = source; gainNodes[key] = gainNode;
+        audioEl.play().catch(e => console.log("等待交互播放"));
+    }
+    function updateAudioMix() {
+        if (!audioCtx) return;
+        const now = audioCtx.currentTime;
+        const volumeSettings = { happy: 1.0, angry: 0.8, sad: 4.0, relaxed: 4.0 };
+        ['happy', 'angry', 'sad', 'relaxed'].forEach(k => {
+            const target = (k === currentKey && currentKey !== 'neutral') ? volumeSettings[k] : 0;
+            if(gainNodes[k]) gainNodes[k].gain.setTargetAtTime(target, now, 1.0);
+        });
+    }
+
+    // ================= PART 4: 逻辑 (配色保持原样) =================
+    const skCanvas = document.getElementById('skeleton-canvas');
+    const skCtx = skCanvas.getContext('2d');
+    const titleEl = document.getElementById('emotion-title');
+
+    // 严谨保留你要求的配色
+    const presets = {
+        neutral: { 
+            p: {speed:0.1, warp:0.1, scale:0.5, sharpness:0.2}, 
+            c: {base:{r:59,g:129,b:191}, mid:{r:164,g:249,b:174}, high:{r:0,g:255,b:255}},
+            label: "WAITING" 
+        },
+        happy: { 
+            p: {speed:0.4, warp:0.4, scale:1.2, sharpness:0.7}, 
+            c: {base:{r:142,g:251,b:209}, mid:{r:148,g:201,b:255}, high:{r:158,g:207,b:255}},
+            label: "HAPPY"
+        },
+        angry: { 
+            p: {speed:0.9, warp:0.9, scale:1.5, sharpness:0.9}, 
+            c: {base:{r:217,g:94,b:94}, mid:{r:255,g:172,b:56}, high:{r:158,g:255,b:218}},
+            label: "ANGRY"
+        },
+        sad: { 
+            p: {speed:0.02, warp:0.05, scale:0.7, sharpness:0.1}, 
+            c: {base:{r:21,g:61,b:96}, mid:{r:49,g:76,b:180}, high:{r:255,g:92,b:195}},
+            label: "SAD"
+        },
+        relaxed: { 
+            p: {speed:0.2, warp:0.2, scale:0.9, sharpness:0.4}, 
+            c: {base:{r:59,g:129,b:191}, mid:{r:164,g:249,b:174}, high:{r:0,g:255,b:255}},
+            label: "PEACEFUL" 
+        }
+    };
+
+    let smoothSpeed = 0, smoothStride = 0, smoothPosture = 0;
+    let lastHipY = 0;
+    let currentKey = "neutral";
+
+    function onPoseResults(results) {
+        skCtx.clearRect(0, 0, 640, 360);
+        if (results.poseLandmarks) {
+            const lm = results.poseLandmarks;
+            drawConnectors(skCtx, lm, POSE_CONNECTIONS, {color: '#0ff', lineWidth: 2});
+            drawLandmarks(skCtx, lm, {color: '#f0f', lineWidth: 1, radius: 2});
+
+            const hipY = (lm[23].y + lm[24].y)/2;
+            let speed = Math.abs(hipY - lastHipY) * 1000;
+            lastHipY = hipY;
+            smoothSpeed = smoothSpeed * 0.9 + speed * 0.1;
+
+            const stride = Math.abs(lm[27].x - lm[28].x) * 100;
+            smoothStride = smoothStride * 0.9 + stride * 0.1;
+
+            const nose = lm[0];
+            const shoulderY = (lm[11].y + lm[12].y)/2;
+            const posture = (shoulderY - nose.y) * 100;
+            smoothPosture = smoothPosture * 0.9 + posture * 0.1;
+
+            let rawY = (smoothSpeed - 3.0) / 8.0; 
+            dotY = Math.max(-1, Math.min(1, rawY));
+
+            let score = smoothStride + smoothPosture;
+            let rawX = (score - 25) / 15.0;
+            dotX = Math.max(-1, Math.min(1, rawX));
+
+            let newKey = "neutral";
+            if(smoothSpeed > 2.0) {
+                if(dotY >= 0) newKey = (dotX >= 0) ? "happy" : "angry";
+                else          newKey = (dotX >= 0) ? "relaxed" : "sad";
+            }
+
+            if(newKey !== currentKey) {
+                currentKey = newKey;
+                titleEl.innerText = presets[newKey].label;
+                const pre = presets[newKey];
+                Object.assign(targetParams, pre.p);
+                Object.assign(targetColors.base, pre.c.base);
+                Object.assign(targetColors.mid, pre.c.mid);
+                Object.assign(targetColors.high, pre.c.high);
+                ui.speed.value = pre.p.speed * 100;
+                ui.warp.value = pre.p.warp * 100;
+                ui.scale.value = (pre.p.scale - 0.5)/1.5 * 100;
+                ui.sharp.value = pre.p.sharpness * 100;
+                ui.cBase.value = rgbToHex(pre.c.base);
+                ui.cMid.value = rgbToHex(pre.c.mid);
+                ui.cHigh.value = rgbToHex(pre.c.high);
+                updateAudioMix();
+            }
+        }
+    }
+
+    const pose = new Pose({locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/pose/${file}`});
+    pose.setOptions({modelComplexity: 1, smoothLandmarks: true});
+    pose.onResults(onPoseResults);
+
+    const camera = new Camera(document.getElementsByClassName('input_video')[0], {
+        onFrame: async () => { await pose.send({image: document.getElementsByClassName('input_video')[0]}); },
+        width: 640, height: 360
+    });
+
+    function startExperience() {
+        document.getElementById('overlay').style.display = 'none';
+        initAudio(); camera.start(); drawFluid(); drawGraph();
+    }
+  </script>
+</body>
+</html>
